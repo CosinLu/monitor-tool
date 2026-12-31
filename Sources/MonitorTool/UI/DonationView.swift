@@ -51,6 +51,24 @@ struct DonationView: View {
     }
 
     private var donationImage: NSImage? {
+        if let url = Bundle.main.url(forResource: "donation-wechat", withExtension: "png"),
+           let image = NSImage(contentsOf: url) {
+            return image
+        }
+
+        let candidateBundleURLs = [
+            Bundle.main.resourceURL?.appendingPathComponent("MonitorTool_MonitorTool.bundle"),
+            Bundle.main.bundleURL.appendingPathComponent("MonitorTool_MonitorTool.bundle")
+        ].compactMap { $0 }
+
+        for bundleURL in candidateBundleURLs {
+            if let bundle = Bundle(url: bundleURL),
+               let url = bundle.url(forResource: "donation-wechat", withExtension: "png"),
+               let image = NSImage(contentsOf: url) {
+                return image
+            }
+        }
+
         guard let url = Bundle.module.url(forResource: "donation-wechat", withExtension: "png") else {
             return nil
         }

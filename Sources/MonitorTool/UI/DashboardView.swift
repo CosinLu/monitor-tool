@@ -3,8 +3,8 @@ import SwiftUI
 struct DashboardView: View {
     @EnvironmentObject var sampler: MetricsSampler
     @EnvironmentObject var settings: SettingsStore
-    @EnvironmentObject var processDetailsPanel: ProcessDetailsPanelController
-    @Binding var showingSettings: Bool
+    let onOpenSettings: () -> Void
+    let onShowProcessDetails: (ProcessSortMode) -> Void
     @State private var showingDonation = false
 
     private let byteFormatter: ByteCountFormatter = {
@@ -81,7 +81,7 @@ struct DashboardView: View {
                         .font(.system(size: 11))
                         .foregroundColor(.secondary)
                     detailButton(title: "查看详情") {
-                        processDetailsPanel.show(sortMode: .cpu)
+                        onShowProcessDetails(.cpu)
                     }
                 }
 
@@ -103,7 +103,7 @@ struct DashboardView: View {
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(memoryPressureColor)
                     detailButton(title: "查看详情") {
-                        processDetailsPanel.show(sortMode: .memory)
+                        onShowProcessDetails(.memory)
                     }
                 }
 
@@ -303,13 +303,14 @@ struct DashboardView: View {
     private var bottomBar: some View {
         HStack {
             Button {
-                showingSettings.toggle()
+                onOpenSettings()
             } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 14))
+                Label("设置", systemImage: "gearshape")
+                    .font(.system(size: 12))
             }
             .buttonStyle(.plain)
             .foregroundColor(.secondary)
+            .help("打开设置 (⌘,)")
 
             Spacer()
 

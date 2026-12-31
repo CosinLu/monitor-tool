@@ -2,7 +2,7 @@ import Foundation
 import MachO
 
 final class CPUMonitor: @unchecked Sendable {
-    private var previousTicks: cpu_ticks?
+    private var previousCoreTicks: [CoreTicks]?
 
     func sample() -> CPUStatus {
         var processorCount: natural_t = 0
@@ -27,36 +27,39 @@ final class CPUMonitor: @unchecked Sendable {
             vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), size)
         }
 
-        var totalUser: UInt64 = 0
-        var totalSystem: UInt64 = 0
-        var totalIdle: UInt64 = 0
-        var totalNice: UInt64 = 0
+        let coreCount = Int(processorCount)
+        var currentCoreTicks: [CoreTicks] = []
+        currentCoreTicks.reserveCapacity(coreCount)
 
-        for i in 0..<Int(processorCount) {
+        for i in 0..<coreCount {
             let base = i * Int(CPU_STATE_MAX)
-            totalUser += UInt64(info[base + Int(CPU_STATE_USER)])
-            totalSystem += UInt64(info[base + Int(CPU_STATE_SYSTEM)])
-            totalIdle += UInt64(info[base + Int(CPU_STATE_IDLE)])
-            totalNice += UInt64(info[base + Int(CPU_STATE_NICE)])
+            currentCoreTicks.append(
+                CoreTicks(
+                    user: UInt32(bitPattern: info[base + Int(CPU_STATE_USER)]),
+                    system: UInt32(bitPattern: info[base + Int(CPU_STATE_SYSTEM)]),
+                    idle: UInt32(bitPattern: info[base + Int(CPU_STATE_IDLE)]),
+                    nice: UInt32(bitPattern: info[base + Int(CPU_STATE_NICE)])
+                )
+            )
         }
 
-        let currentTicks = cpu_ticks(
-            user: totalUser,
-            system: totalSystem,
-            idle: totalIdle,
-            nice: totalNice
-        )
+        defer { previousCoreTicks = currentCoreTicks }
 
-        defer { previousTicks = currentTicks }
-
-        guard let previous = previousTicks else {
+        guard let previous = previousCoreTicks, previous.count == currentCoreTicks.count else {
             return CPUStatus(usagePercent: 0, userPercent: 0, systemPercent: 0, idlePercent: 100)
         }
 
-        let userDelta = currentTicks.user - previous.user
-        let systemDelta = currentTicks.system - previous.system
-        let idleDelta = currentTicks.idle - previous.idle
-        let niceDelta = currentTicks.nice - previous.nice
+        var userDelta: UInt64 = 0
+        var systemDelta: UInt64 = 0
+        var idleDelta: UInt64 = 0
+        var niceDelta: UInt64 = 0
+
+        for (prev, curr) in zip(previous, currentCoreTicks) {
+            userDelta += UInt64(curr.user &- prev.user)
+            systemDelta += UInt64(curr.system &- prev.system)
+            idleDelta += UInt64(curr.idle &- prev.idle)
+            niceDelta += UInt64(curr.nice &- prev.nice)
+        }
 
         let totalDelta = userDelta + systemDelta + idleDelta + niceDelta
         guard totalDelta > 0 else {
@@ -77,9 +80,9 @@ final class CPUMonitor: @unchecked Sendable {
     }
 }
 
-private struct cpu_ticks {
-    let user: UInt64
-    let system: UInt64
-    let idle: UInt64
-    let nice: UInt64
+private struct CoreTicks {
+    let user: UInt32
+    let system: UInt32
+    let idle: UInt32
+    let nice: UInt32
 }

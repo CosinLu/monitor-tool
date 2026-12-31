@@ -2,32 +2,28 @@ import CoreFoundation
 import Foundation
 import IOKit
 
-typealias IOHIDEventSystemClient = CFTypeRef
-typealias IOHIDServiceClient = CFTypeRef
-typealias IOHIDEvent = CFTypeRef
-
 @_silgen_name("IOHIDEventSystemClientCreate")
-private func IOHIDEventSystemClientCreate(_ allocator: CFAllocator?) -> IOHIDEventSystemClient?
+private func IOHIDEventSystemClientCreate(_ allocator: CFAllocator?) -> Unmanaged<CFTypeRef>?
 
 @_silgen_name("IOHIDEventSystemClientSetMatching")
 private func IOHIDEventSystemClientSetMatching(
-    _ client: IOHIDEventSystemClient,
+    _ client: CFTypeRef,
     _ matching: CFDictionary
 )
 
 @_silgen_name("IOHIDEventSystemClientCopyServices")
-private func IOHIDEventSystemClientCopyServices(_ client: IOHIDEventSystemClient) -> CFArray?
+private func IOHIDEventSystemClientCopyServices(_ client: CFTypeRef) -> Unmanaged<CFArray>?
 
 @_silgen_name("IOHIDServiceClientCopyEvent")
 private func IOHIDServiceClientCopyEvent(
-    _ service: IOHIDServiceClient,
+    _ service: CFTypeRef,
     _ type: Int64,
     _ options: Int32,
     _ timestamp: Int64
-) -> IOHIDEvent?
+) -> Unmanaged<CFTypeRef>?
 
 @_silgen_name("IOHIDEventGetFloatValue")
-private func IOHIDEventGetFloatValue(_ event: IOHIDEvent, _ field: Int32) -> Double
+private func IOHIDEventGetFloatValue(_ event: CFTypeRef, _ field: Int32) -> Double
 
 final class HIDTemperatureMonitor: @unchecked Sendable {
     private enum HID {
@@ -38,7 +34,7 @@ final class HIDTemperatureMonitor: @unchecked Sendable {
     }
 
     func readTemperature() -> TemperatureReading? {
-        guard let client = IOHIDEventSystemClientCreate(kCFAllocatorDefault) else {
+        guard let client = IOHIDEventSystemClientCreate(kCFAllocatorDefault)?.takeRetainedValue() else {
             return nil
         }
 
@@ -48,23 +44,30 @@ final class HIDTemperatureMonitor: @unchecked Sendable {
         ]
         IOHIDEventSystemClientSetMatching(client, matching as CFDictionary)
 
-        guard let services = IOHIDEventSystemClientCopyServices(client) as? [IOHIDServiceClient] else {
+        guard let services = IOHIDEventSystemClientCopyServices(client)?.takeRetainedValue() else {
             return nil
         }
 
-        let temperatures = services.compactMap { service -> Double? in
+        let count = CFArrayGetCount(services)
+        var temperatures: [Double] = []
+        temperatures.reserveCapacity(count)
+
+        for index in 0..<count {
+            guard let rawService = CFArrayGetValueAtIndex(services, index) else { continue }
+            let service = Unmanaged<CFTypeRef>.fromOpaque(rawService).takeUnretainedValue()
             guard let event = IOHIDServiceClientCopyEvent(
                 service,
                 HID.eventTypeTemperature,
                 0,
                 0
-            ) else {
-                return nil
+            )?.takeRetainedValue() else {
+                continue
             }
 
             let celsius = IOHIDEventGetFloatValue(event, HID.temperatureField)
-            guard celsius > 0, celsius < 130 else { return nil }
-            return celsius
+            if celsius > 0, celsius < 130 {
+                temperatures.append(celsius)
+            }
         }
 
         guard !temperatures.isEmpty else { return nil }

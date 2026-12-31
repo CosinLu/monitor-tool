@@ -42,6 +42,7 @@ final class PowermetricsTemperatureMonitor: @unchecked Sendable {
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30, execute: killer)
 
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         killer.cancel()
 
@@ -49,7 +50,6 @@ final class PowermetricsTemperatureMonitor: @unchecked Sendable {
             return nil
         }
 
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
         guard let output = String(data: data, encoding: .utf8) else {
             return nil
         }
@@ -90,6 +90,7 @@ final class PowermetricsTemperatureMonitor: @unchecked Sendable {
         }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: killer)
 
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         killer.cancel()
 
@@ -97,7 +98,6 @@ final class PowermetricsTemperatureMonitor: @unchecked Sendable {
             return nil
         }
 
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
         guard let output = String(data: data, encoding: .utf8) else {
             return nil
         }

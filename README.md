@@ -20,17 +20,18 @@
 
 ## 功能
 
-- 菜单栏常驻图标（无 Dock 图标），使用 `waveform.path.ecg`。
-- 点击图标展示系统状态弹窗，点击弹窗外区域自动关闭弹窗。
+- 原生 macOS 主窗口（带标准标题栏、可拖动与缩放，支持 Dock 图标和菜单栏图标同时或单独唤出）。
+- 菜单栏支持 `waveform.path.ecg` 图标及可选实时指标（CPU / 内存 / 温度），左键切换主窗口，右键打开快捷菜单。
+- 独立设置窗口，支持在应用内使用 `Command + ,` 呼出，包含开机自动启动（`SMAppService`）、在 Dock 中显示、在菜单栏显示及实时指标项、刷新频率等配置。
 - CPU 使用率与最近 60 秒趋势。
 - 内存已用 / 总量 / 可用 / 压力状态。
-- CPU / 内存区域可按需查看进程占用详情。
+- CPU / 内存区域可按需查看独立进程占用详情窗口。
 - 本 App 当前 CPU 使用率与内存占用。
 - 电池电量、充电状态、剩余时间、系统低电量模式。
 - 系统热状态与实时温度，优先读取 Apple Silicon HID 传感器。
 - HID 不可用时低频短采样尝试 `sudo -n powermetrics`，失败则降级为热状态。
-- 可切换刷新频率（省电 / 标准 / 实时），修改后立即生效。
-- 弹窗底部一键退出。
+- 可切换刷新频率（省电 / 标准 / 实时），修改后立即生效；窗口关闭或系统休眠时自动降频/暂停采样。
+- 支持 `Command + W` 关闭窗口、`Command + Q` 或底部“退出”按钮退出应用。
 
 ## 技术栈
 
@@ -40,32 +41,26 @@
 - 构建：Swift Package Manager
 - 最低系统：macOS 13
 
-## 从源码构建
+## 从源码构建与安装
 
-当前环境没有 `xcodebuild`，因此使用 Swift Package Manager 构建，并手动打包为标准 `.app` Bundle。
+当前环境没有 `xcodebuild`，因此使用 Swift Package Manager 构建，手动组装并签名 `.app` Bundle，然后直接安装到 `/Applications/MonitorTool.app`（不会在项目目录保留 `.app`）。
 
 ```bash
-# 一键发布构建并打包成 .app（包含 AppIcon.icns）
+# 一键发布构建、签名并安装到 /Applications/MonitorTool.app
 ./build.sh
 
-# 运行 App（推荐，无 Dock 图标）
-open build/MonitorTool.app
+# 运行 App
+open /Applications/MonitorTool.app
 ```
 
-> 注意：直接运行 `.build/debug/MonitorTool` 或 `.build/release/MonitorTool` 原始可执行文件会出现 Dock 图标，因为 `LSUIElement` 与 `CFBundleIconFile` 仅包含在 `MonitorTool.app/Contents/Info.plist` 中。App 图标为监控样式（`waveform.path.ecg`），打包时通过 `generate-icon.swift` 生成 `AppIcon.icns`。
+> 注意：推荐始终运行 `/Applications/MonitorTool.app`，以正确加载 `Info.plist`、`AppIcon.icns` 及 macOS 登录项开机自启（`SMAppService`）。App 图标为监控样式（`waveform.path.ecg`），可通过 `generate-icon.swift` 重新生成 `AppIcon.icns`。
 
-## 菜单栏图标
+## 窗口、Dock 与菜单栏交互
 
-- 使用 `NSStatusItem.squareLength`，只显示图标，不显示文字。
-- 图标为 `waveform.path.ecg`，保持恒定，不随系统状态变化。
-- 图标使用系统模板色，自动适配深色/浅色菜单栏。
-
-## 弹窗交互
-
-- 点击菜单栏图标：打开或关闭弹窗。
-- 弹窗使用轻量浮动面板，可拖动调整位置。
-- 点击弹窗外区域：自动关闭弹窗。
-- 弹窗打开时采样频率提高，关闭时降低。
+- **Dock 显示**：默认启动后在 Dock 中显示，点击 Dock 图标可唤出主窗口；可在设置中开关“在 Dock 中显示”。
+- **菜单栏显示**：默认在菜单栏显示 `waveform.path.ecg` 图标，可在设置中开关“在菜单栏中显示”，并自由勾选在菜单栏实时显示 CPU / 内存 / 温度数值；系统会确保至少保留 Dock 或菜单栏之一显示。
+- **快捷键**：应用内支持 `⌘,` 打开独立设置窗口、`⌘1` 显示主窗口、`⌘W` 关闭当前窗口、`⌘Q` 退出应用。
+- **主窗口与降频**：关闭或最小化主窗口后应用继续在后台运行，并自动降低采样频率；再次打开时恢复高频刷新。
 
 ## 实时温度
 

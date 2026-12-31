@@ -2,7 +2,6 @@ import SwiftUI
 
 struct ProcessDetailsView: View {
     @EnvironmentObject var sampler: MetricsSampler
-    let onClose: () -> Void
 
     private let byteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
@@ -14,6 +13,8 @@ struct ProcessDetailsView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+
+            Divider()
 
             if sampler.isLoadingProcessDetails {
                 ProgressView()
@@ -28,42 +29,13 @@ struct ProcessDetailsView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
-        )
-        .onDisappear {
-            sampler.clearProcessDetails()
-        }
     }
 
     private var header: some View {
         HStack {
-            ZStack {
-                WindowDragHandle()
-                    .frame(height: 38)
-
-                HStack(spacing: 9) {
-                    Capsule()
-                        .fill(Color.secondary.opacity(0.32))
-                        .frame(width: 4, height: 20)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.system(size: 15, weight: .semibold))
-                        Text("按需采样，关闭后不持续读取")
-                            .font(.system(size: 10))
-                            .foregroundColor(.secondary)
-                    }
-
-                    Spacer()
-                }
-                .allowsHitTesting(false)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 38)
+            Text("按需采样，关闭窗口后不持续读取")
+                .font(.system(size: 11))
+                .foregroundColor(.secondary)
 
             Spacer()
 
@@ -72,24 +44,15 @@ struct ProcessDetailsView: View {
                     sampler.loadProcessDetails(sortMode: mode)
                 }
             } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 13, weight: .medium))
+                Label("刷新", systemImage: "arrow.clockwise")
+                    .font(.system(size: 11, weight: .medium))
             }
-            .buttonStyle(.plain)
-            .foregroundColor(.secondary)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
             .disabled(sampler.isLoadingProcessDetails)
-
-            Button {
-                onClose()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .semibold))
-            }
-            .buttonStyle(.plain)
-            .foregroundColor(.secondary)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .background(.ultraThinMaterial)
     }
 
@@ -147,13 +110,5 @@ struct ProcessDetailsView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-    }
-
-    private var title: String {
-        switch sampler.processDetailMode {
-        case .cpu: return "CPU 占用详情"
-        case .memory: return "内存占用详情"
-        case .none: return "进程详情"
-        }
     }
 }

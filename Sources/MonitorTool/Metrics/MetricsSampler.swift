@@ -20,7 +20,7 @@ final class MetricsSampler: ObservableObject {
     private let processMonitor = ProcessMonitor()
 
     private var timer: Timer?
-    private var isPopoverVisible = false
+    private var isDashboardVisible = false
     private var isAsleep = false
     private var cancellables = Set<AnyCancellable>()
 
@@ -34,16 +34,19 @@ final class MetricsSampler: ObservableObject {
         setupSettingsSubscriptions()
         updateTimer()
         sample()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.sample()
+        }
     }
 
     deinit {
         timer?.invalidate()
-        NotificationCenter.default.removeObserver(self)
     }
 
-    func setPopoverVisible(_ visible: Bool) {
-        guard isPopoverVisible != visible else { return }
-        isPopoverVisible = visible
+    func setDashboardVisible(_ visible: Bool) {
+        guard isDashboardVisible != visible else { return }
+        isDashboardVisible = visible
         updateTimer()
         if visible {
             sample()
@@ -98,18 +101,20 @@ final class MetricsSampler: ObservableObject {
     }
 
     private func setupNotifications() {
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(systemWillSleep),
-            name: NSWorkspace.willSleepNotification,
-            object: nil
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(systemDidWake),
-            name: NSWorkspace.didWakeNotification,
-            object: nil
-        )
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        workspaceCenter.publisher(for: NSWorkspace.willSleepNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.handleSystemWillSleep()
+            }
+            .store(in: &cancellables)
+
+        workspaceCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.handleSystemDidWake()
+            }
+            .store(in: &cancellables)
     }
 
     private func setupSettingsSubscriptions() {
@@ -122,12 +127,12 @@ final class MetricsSampler: ObservableObject {
             .store(in: &cancellables)
     }
 
-    @objc private func systemWillSleep() {
+    private func handleSystemWillSleep() {
         isAsleep = true
         updateTimer()
     }
 
-    @objc private func systemDidWake() {
+    private func handleSystemDidWake() {
         isAsleep = false
         updateTimer()
         sample()
@@ -140,10 +145,10 @@ final class MetricsSampler: ObservableObject {
         guard !isAsleep else { return }
 
         let interval: TimeInterval
-        if isPopoverVisible {
-            interval = settings.refreshRate.popoverOpenInterval
+        if isDashboardVisible {
+            interval = settings.refreshRate.windowOpenInterval
         } else {
-            interval = settings.refreshRate.popoverClosedInterval
+            interval = settings.refreshRate.windowClosedInterval
         }
 
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in

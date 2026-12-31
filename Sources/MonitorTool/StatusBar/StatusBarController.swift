@@ -1,35 +1,94 @@
 import Cocoa
-import SwiftUI
+import Combine
 
 @MainActor
-final class StatusBarController: NSObject, NSWindowDelegate {
-    private var statusItem: NSStatusItem
-    private var panel: NSPanel
+final class StatusBarController: NSObject {
+    private var statusItem: NSStatusItem?
     private let settingsStore: SettingsStore
     private let sampler: MetricsSampler
-    private let processDetailsPanel: ProcessDetailsPanelController
-    private var clickMonitor: Any?
+    private let isMainWindowVisible: () -> Bool
+    private let onToggleMainWindow: () -> Void
+    private let onShowMainWindow: () -> Void
+    private let onHideMainWindow: () -> Void
+    private let onOpenSettings: () -> Void
+    private let onQuit: () -> Void
+    private var cancellables = Set<AnyCancellable>()
 
-    override init() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 340, height: 460),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        settingsStore = SettingsStore()
-        sampler = MetricsSampler(settings: settingsStore)
-        processDetailsPanel = ProcessDetailsPanelController(sampler: sampler)
-
+    init(
+        settingsStore: SettingsStore,
+        sampler: MetricsSampler,
+        isMainWindowVisible: @escaping () -> Bool,
+        onToggleMainWindow: @escaping () -> Void,
+        onShowMainWindow: @escaping () -> Void,
+        onHideMainWindow: @escaping () -> Void,
+        onOpenSettings: @escaping () -> Void,
+        onQuit: @escaping () -> Void
+    ) {
+        self.settingsStore = settingsStore
+        self.sampler = sampler
+        self.isMainWindowVisible = isMainWindowVisible
+        self.onToggleMainWindow = onToggleMainWindow
+        self.onShowMainWindow = onShowMainWindow
+        self.onHideMainWindow = onHideMainWindow
+        self.onOpenSettings = onOpenSettings
+        self.onQuit = onQuit
         super.init()
 
-        configureStatusItem()
-        configurePanel()
+        updateVisibility(settingsStore.showInMenuBar)
+        setupBindings()
     }
 
-    private func configureStatusItem() {
-        guard let button = statusItem.button else { return }
+    func teardown() {
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+        }
+    }
+
+    private func setupBindings() {
+        settingsStore.$showInMenuBar
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] visible in
+                self?.updateVisibility(visible)
+            }
+            .store(in: &cancellables)
+
+        Publishers.CombineLatest3(
+            settingsStore.$showCPUInMenuBar,
+            settingsStore.$showMemoryInMenuBar,
+            settingsStore.$showTemperatureInMenuBar
+        )
+        .dropFirst()
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _, _, _ in
+            self?.updateDisplay()
+        }
+        .store(in: &cancellables)
+
+        sampler.$latestSnapshot
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateDisplay()
+            }
+            .store(in: &cancellables)
+    }
+
+    private func updateVisibility(_ visible: Bool) {
+        if visible {
+            if statusItem == nil {
+                let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+                configureStatusItem(item)
+                statusItem = item
+            }
+            updateDisplay()
+        } else {
+            teardown()
+        }
+    }
+
+    private func configureStatusItem(_ item: NSStatusItem) {
+        guard let button = item.button else { return }
 
         let image = NSImage(
             systemSymbolName: "waveform.path.ecg",
@@ -37,94 +96,131 @@ final class StatusBarController: NSObject, NSWindowDelegate {
         )
         image?.isTemplate = true
         button.image = image
-        button.action = #selector(togglePopover)
+        button.imagePosition = .imageOnly
+        button.action = #selector(handleStatusItemClick)
         button.target = self
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
     }
 
-    private func configurePanel() {
-        panel.delegate = self
-        panel.level = .statusBar
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.isReleasedWhenClosed = false
-        panel.isMovableByWindowBackground = false
-        panel.hidesOnDeactivate = false
-        panel.backgroundColor = .clear
-        panel.isOpaque = false
-        panel.hasShadow = true
+    private func updateDisplay() {
+        guard let item = statusItem, let button = item.button else { return }
 
-        let rootView = PopoverRootView()
-            .environmentObject(sampler)
-            .environmentObject(settingsStore)
-            .environmentObject(processDetailsPanel)
+        let snapshot = sampler.latestSnapshot
+        var segments: [String] = []
 
-        panel.contentViewController = NSHostingController(rootView: rootView)
-    }
+        if settingsStore.showCPUInMenuBar {
+            if let cpu = snapshot?.cpu {
+                segments.append(String(format: "CPU %.0f%%", cpu.usagePercent))
+            } else {
+                segments.append("CPU --%")
+            }
+        }
 
-    @objc private func togglePopover() {
-        if panel.isVisible {
-            closePopover()
+        if settingsStore.showMemoryInMenuBar {
+            if let memory = snapshot?.memory {
+                segments.append(String(format: "内存 %.0f%%", memory.usedPercent * 100))
+            } else {
+                segments.append("内存 --%")
+            }
+        }
+
+        if settingsStore.showTemperatureInMenuBar {
+            if let temp = snapshot?.thermal.averageTemperatureCelsius {
+                segments.append(String(format: "%.0f°C", temp))
+            } else {
+                segments.append("--°C")
+            }
+        }
+
+        if segments.isEmpty {
+            item.length = NSStatusItem.squareLength
+            button.attributedTitle = NSAttributedString(string: "")
+            button.imagePosition = .imageOnly
         } else {
-            showPopover()
+            item.length = NSStatusItem.variableLength
+            let text = " " + segments.joined(separator: "  ")
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            ]
+            button.attributedTitle = NSAttributedString(string: text, attributes: attributes)
+            button.imagePosition = .imageLeading
         }
     }
 
-    private func showPopover() {
-        guard let button = statusItem.button else { return }
-        sampler.setPopoverVisible(true)
-        startClickMonitor()
+    @objc private func handleStatusItemClick() {
+        guard let button = statusItem?.button else { return }
+        let event = NSApp.currentEvent
+        let isContextClick = event?.type == .rightMouseUp
+            || (event?.type == .leftMouseUp && event?.modifierFlags.contains(.control) == true)
 
-        let buttonFrame = button.convert(button.bounds, to: nil)
-        let screenFrame = button.window?.convertToScreen(buttonFrame) ?? .zero
-        let panelSize = panel.frame.size
-        let x = screenFrame.midX - panelSize.width / 2
-        let y = screenFrame.minY - panelSize.height - 8
-        panel.setFrameOrigin(NSPoint(x: x, y: y))
-        panel.orderFrontRegardless()
-    }
-
-    private func closePopover() {
-        stopClickMonitor()
-        sampler.setPopoverVisible(false)
-        panel.close()
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        stopClickMonitor()
-        sampler.setPopoverVisible(false)
-    }
-
-    private func startClickMonitor() {
-        stopClickMonitor()
-        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self = self, self.panel.isVisible else { return }
-
-            // If the click is on the status bar button, let the button action handle it.
-            if let button = self.statusItem.button,
-               let buttonWindow = button.window {
-                let buttonFrame = button.convert(button.bounds, to: nil)
-                let screenFrame = buttonWindow.convertToScreen(buttonFrame)
-                if screenFrame.contains(NSEvent.mouseLocation) {
-                    return
-                }
-            }
-
-            if self.panel.frame.contains(NSEvent.mouseLocation) {
-                return
-            }
-
-            if self.processDetailsPanel.contains(NSEvent.mouseLocation) {
-                return
-            }
-
-            self.closePopover()
+        if isContextClick {
+            showContextMenu(from: button)
+        } else {
+            onToggleMainWindow()
         }
     }
 
-    private func stopClickMonitor() {
-        if let monitor = clickMonitor {
-            NSEvent.removeMonitor(monitor)
-            clickMonitor = nil
+    private func showContextMenu(from button: NSStatusBarButton) {
+        let menu = NSMenu()
+
+        if isMainWindowVisible() {
+            let hideItem = NSMenuItem(
+                title: "隐藏主窗口",
+                action: #selector(handleHideMainWindow),
+                keyEquivalent: ""
+            )
+            hideItem.target = self
+            menu.addItem(hideItem)
+        } else {
+            let showItem = NSMenuItem(
+                title: "打开主窗口",
+                action: #selector(handleShowMainWindow),
+                keyEquivalent: ""
+            )
+            showItem.target = self
+            menu.addItem(showItem)
         }
+
+        let settingsItem = NSMenuItem(
+            title: "设置…",
+            action: #selector(handleOpenSettings),
+            keyEquivalent: ","
+        )
+        settingsItem.keyEquivalentModifierMask = [.command]
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(
+            title: "退出 MonitorTool",
+            action: #selector(handleQuit),
+            keyEquivalent: "q"
+        )
+        quitItem.keyEquivalentModifierMask = [.command]
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        menu.popUp(
+            positioning: nil,
+            at: NSPoint(x: 0, y: button.bounds.height + 4),
+            in: button
+        )
+    }
+
+    @objc private func handleShowMainWindow() {
+        onShowMainWindow()
+    }
+
+    @objc private func handleHideMainWindow() {
+        onHideMainWindow()
+    }
+
+    @objc private func handleOpenSettings() {
+        onOpenSettings()
+    }
+
+    @objc private func handleQuit() {
+        onQuit()
     }
 }
