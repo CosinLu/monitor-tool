@@ -1,7 +1,5 @@
 import Cocoa
-import Combine
 
-@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settingsStore: SettingsStore!
     private var sampler: MetricsSampler!
@@ -9,10 +7,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mainWindowController: MainWindowController!
     private var settingsWindowController: SettingsWindowController!
     private var statusBarController: StatusBarController!
-    private var cancellables = Set<AnyCancellable>()
+    private var settingsObserverID: UUID?
+    private var activeObserver: NSObjectProtocol?
+    private var currentShowInDock = true
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         settingsStore = SettingsStore()
+        currentShowInDock = settingsStore.showInDock
         sampler = MetricsSampler(settings: settingsStore)
         processDetailsController = ProcessDetailsPanelController(sampler: sampler)
         settingsWindowController = SettingsWindowController(settingsStore: settingsStore)
@@ -22,6 +23,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             processDetailsController: processDetailsController,
             onOpenSettings: { [weak self] in
                 self?.openSettings()
+            },
+            onQuit: {
+                NSApp.terminate(nil)
             }
         )
 
@@ -53,6 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupBindings()
         mainWindowController.show()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            Formatters.releaseUnusedMemory()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -65,6 +73,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let id = settingsObserverID {
+            settingsStore?.removeObserver(id)
+            settingsObserverID = nil
+        }
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+            self.activeObserver = nil
+        }
         statusBarController?.teardown()
     }
 
@@ -77,20 +93,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupBindings() {
-        settingsStore.$showInDock
-            .dropFirst()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] showInDock in
-                self?.applyDockVisibility(showInDock, activateIfNeeded: true)
+        settingsObserverID = settingsStore.addObserver { [weak self] in
+            guard let self else { return }
+            let desired = self.settingsStore.showInDock
+            if desired != self.currentShowInDock {
+                self.currentShowInDock = desired
+                self.applyDockVisibility(desired, activateIfNeeded: true)
             }
-            .store(in: &cancellables)
+        }
 
-        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.settingsStore.refreshLaunchAtLoginStatus()
-            }
-            .store(in: &cancellables)
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.settingsStore.refreshLaunchAtLoginStatus()
+        }
     }
 
     private func applyDockVisibility(_ showInDock: Bool, activateIfNeeded: Bool) {

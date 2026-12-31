@@ -1,15 +1,13 @@
-import Foundation
-import Combine
 import Cocoa
+import Foundation
 
-@MainActor
-final class MetricsSampler: ObservableObject {
-    @Published private(set) var latestSnapshot: SystemSnapshot?
-    @Published private(set) var cpuHistory: [Double] = []
-    @Published private(set) var isAuthorizingTemperature = false
-    @Published private(set) var processDetails: [ProcessStatus] = []
-    @Published private(set) var isLoadingProcessDetails = false
-    @Published private(set) var processDetailMode: ProcessSortMode?
+final class MetricsSampler {
+    private(set) var latestSnapshot: SystemSnapshot?
+    private(set) var cpuHistory: [Double] = []
+    private(set) var isAuthorizingTemperature = false
+    private(set) var processDetails: [ProcessStatus] = []
+    private(set) var isLoadingProcessDetails = false
+    private(set) var processDetailMode: ProcessSortMode?
 
     private let settings: SettingsStore
     private let cpuMonitor = CPUMonitor()
@@ -22,16 +20,20 @@ final class MetricsSampler: ObservableObject {
     private var timer: Timer?
     private var isDashboardVisible = false
     private var isAsleep = false
-    private var cancellables = Set<AnyCancellable>()
+    private var currentRefreshRate: RefreshRate
+    private var settingsObserverID: UUID?
+    private var workspaceObservers: [NSObjectProtocol] = []
 
-    private let sampleQueue = DispatchQueue(label: "com.example.MonitorTool.sample", qos: .utility)
-    private let processQueue = DispatchQueue(label: "com.example.MonitorTool.process-details", qos: .userInitiated)
+    private var snapshotObservers: [UUID: () -> Void] = [:]
+    private var processObservers: [UUID: () -> Void] = [:]
+    private var isFetchingFallbackThermal = false
     private let historyCapacity = 60
 
     init(settings: SettingsStore) {
         self.settings = settings
+        self.currentRefreshRate = settings.refreshRate
         setupNotifications()
-        setupSettingsSubscriptions()
+        setupSettingsSubscription()
         updateTimer()
         sample()
 
@@ -42,6 +44,35 @@ final class MetricsSampler: ObservableObject {
 
     deinit {
         timer?.invalidate()
+        if let id = settingsObserverID {
+            settings.removeObserver(id)
+        }
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for observer in workspaceObservers {
+            workspaceCenter.removeObserver(observer)
+        }
+    }
+
+    @discardableResult
+    func addSnapshotObserver(_ handler: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        snapshotObservers[id] = handler
+        return id
+    }
+
+    func removeSnapshotObserver(_ id: UUID) {
+        snapshotObservers.removeValue(forKey: id)
+    }
+
+    @discardableResult
+    func addProcessObserver(_ handler: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        processObservers[id] = handler
+        return id
+    }
+
+    func removeProcessObserver(_ id: UUID) {
+        processObservers.removeValue(forKey: id)
     }
 
     func setDashboardVisible(_ visible: Bool) {
@@ -56,13 +87,16 @@ final class MetricsSampler: ObservableObject {
     func refreshTemperatureWithAuthorization() {
         guard !isAuthorizingTemperature else { return }
         isAuthorizingTemperature = true
+        notifySnapshotObservers()
 
         let thermalMonitor = self.thermalMonitor
-        sampleQueue.async { [weak self] in
-            let thermal = thermalMonitor.sampleWithAuthorization()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let thermal = autoreleasepool {
+                thermalMonitor.sampleWithAuthorization()
+            }
 
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
                 if let snapshot = self.latestSnapshot {
                     self.latestSnapshot = SystemSnapshot(
                         cpu: snapshot.cpu,
@@ -74,6 +108,7 @@ final class MetricsSampler: ObservableObject {
                     )
                 }
                 self.isAuthorizingTemperature = false
+                self.notifySnapshotObservers()
             }
         }
     }
@@ -82,14 +117,19 @@ final class MetricsSampler: ObservableObject {
         guard !isLoadingProcessDetails else { return }
         isLoadingProcessDetails = true
         processDetailMode = sortMode
+        notifyProcessObservers()
 
         let processMonitor = self.processMonitor
-        processQueue.async { [weak self] in
-            let details = processMonitor.sample(sortMode: sortMode)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let details = autoreleasepool {
+                processMonitor.sample(sortMode: sortMode)
+            }
 
-            Task { @MainActor [weak self] in
-                self?.processDetails = details
-                self?.isLoadingProcessDetails = false
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.processDetails = details
+                self.isLoadingProcessDetails = false
+                self.notifyProcessObservers()
             }
         }
     }
@@ -98,33 +138,36 @@ final class MetricsSampler: ObservableObject {
         processDetails = []
         processDetailMode = nil
         isLoadingProcessDetails = false
+        notifyProcessObservers()
     }
 
     private func setupNotifications() {
         let workspaceCenter = NSWorkspace.shared.notificationCenter
-        workspaceCenter.publisher(for: NSWorkspace.willSleepNotification)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.handleSystemWillSleep()
-            }
-            .store(in: &cancellables)
-
-        workspaceCenter.publisher(for: NSWorkspace.didWakeNotification)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.handleSystemDidWake()
-            }
-            .store(in: &cancellables)
+        let sleepToken = workspaceCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleSystemWillSleep()
+        }
+        let wakeToken = workspaceCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleSystemDidWake()
+        }
+        workspaceObservers = [sleepToken, wakeToken]
     }
 
-    private func setupSettingsSubscriptions() {
-        settings.$refreshRate
-            .dropFirst()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.updateTimer()
+    private func setupSettingsSubscription() {
+        settingsObserverID = settings.addObserver { [weak self] in
+            guard let self else { return }
+            if self.currentRefreshRate != self.settings.refreshRate {
+                self.currentRefreshRate = self.settings.refreshRate
+                self.updateTimer()
             }
-            .store(in: &cancellables)
+        }
     }
 
     private func handleSystemWillSleep() {
@@ -144,52 +187,78 @@ final class MetricsSampler: ObservableObject {
 
         guard !isAsleep else { return }
 
-        let interval: TimeInterval
-        if isDashboardVisible {
-            interval = settings.refreshRate.windowOpenInterval
-        } else {
-            interval = settings.refreshRate.windowClosedInterval
-        }
+        let interval = isDashboardVisible
+            ? settings.refreshRate.windowOpenInterval
+            : settings.refreshRate.windowClosedInterval
 
         timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.sample()
+            self?.sample()
+        }
+        timer?.tolerance = min(interval * 0.15, 0.5)
+    }
+
+    private func sample() {
+        var needsFallback = false
+        let snapshot: SystemSnapshot = autoreleasepool {
+            let cpu = cpuMonitor.sample()
+            let memory = memoryMonitor.sample()
+            let battery = batteryMonitor.sample()
+            let thermalResult = thermalMonitor.sampleFast()
+            needsFallback = thermalResult.needsPowermetricsFallback
+            let appResource = appResourceMonitor.sample()
+
+            return SystemSnapshot(
+                cpu: cpu,
+                memory: memory,
+                battery: battery,
+                thermal: thermalResult.status,
+                appResource: appResource,
+                sampledAt: Date()
+            )
+        }
+
+        latestSnapshot = snapshot
+        cpuHistory.append(snapshot.cpu.usagePercent)
+        if cpuHistory.count > historyCapacity {
+            cpuHistory.removeFirst(cpuHistory.count - historyCapacity)
+        }
+        notifySnapshotObservers()
+
+        if needsFallback && !isFetchingFallbackThermal {
+            isFetchingFallbackThermal = true
+            let thermalMonitor = self.thermalMonitor
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let thermal = autoreleasepool {
+                    thermalMonitor.samplePowermetricsFallback()
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.isFetchingFallbackThermal = false
+                    if let current = self.latestSnapshot, thermal.averageTemperatureCelsius != nil {
+                        self.latestSnapshot = SystemSnapshot(
+                            cpu: current.cpu,
+                            memory: current.memory,
+                            battery: current.battery,
+                            thermal: thermal,
+                            appResource: current.appResource,
+                            sampledAt: Date()
+                        )
+                        self.notifySnapshotObservers()
+                    }
+                }
             }
         }
     }
 
-    private func sample() {
-        let cpuMonitor = self.cpuMonitor
-        let memoryMonitor = self.memoryMonitor
-        let batteryMonitor = self.batteryMonitor
-        let thermalMonitor = self.thermalMonitor
-        let appResourceMonitor = self.appResourceMonitor
-        let capacity = historyCapacity
+    private func notifySnapshotObservers() {
+        for handler in snapshotObservers.values {
+            handler()
+        }
+    }
 
-        sampleQueue.async { [weak self] in
-            let cpu = cpuMonitor.sample()
-            let memory = memoryMonitor.sample()
-            let battery = batteryMonitor.sample()
-            let thermal = thermalMonitor.sample()
-            let appResource = appResourceMonitor.sample()
-
-            let snapshot = SystemSnapshot(
-                cpu: cpu,
-                memory: memory,
-                battery: battery,
-                thermal: thermal,
-                appResource: appResource,
-                sampledAt: Date()
-            )
-
-            Task { @MainActor [weak self] in
-                guard let self = self else { return }
-                self.latestSnapshot = snapshot
-                self.cpuHistory.append(cpu.usagePercent)
-                if self.cpuHistory.count > capacity {
-                    self.cpuHistory.removeFirst(self.cpuHistory.count - capacity)
-                }
-            }
+    private func notifyProcessObservers() {
+        for handler in processObservers.values {
+            handler()
         }
     }
 }

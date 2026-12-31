@@ -33,24 +33,33 @@ final class HIDTemperatureMonitor: @unchecked Sendable {
         static let temperatureSensorUsage = 5
     }
 
+    private var cachedClient: CFTypeRef?
+    private var cachedServices: CFArray?
+
     func readTemperature() -> TemperatureReading? {
-        guard let client = IOHIDEventSystemClientCreate(kCFAllocatorDefault)?.takeRetainedValue() else {
-            return nil
+        if cachedClient == nil || cachedServices == nil {
+            guard let client = IOHIDEventSystemClientCreate(kCFAllocatorDefault)?.takeRetainedValue() else {
+                return nil
+            }
+            let matching: [String: Any] = [
+                "PrimaryUsagePage": HID.appleVendorUsagePage,
+                "PrimaryUsage": HID.temperatureSensorUsage
+            ]
+            IOHIDEventSystemClientSetMatching(client, matching as CFDictionary)
+            guard let services = IOHIDEventSystemClientCopyServices(client)?.takeRetainedValue() else {
+                return nil
+            }
+            cachedClient = client
+            cachedServices = services
         }
 
-        let matching: [String: Any] = [
-            "PrimaryUsagePage": HID.appleVendorUsagePage,
-            "PrimaryUsage": HID.temperatureSensorUsage
-        ]
-        IOHIDEventSystemClientSetMatching(client, matching as CFDictionary)
-
-        guard let services = IOHIDEventSystemClientCopyServices(client)?.takeRetainedValue() else {
-            return nil
-        }
+        guard let services = cachedServices else { return nil }
 
         let count = CFArrayGetCount(services)
-        var temperatures: [Double] = []
-        temperatures.reserveCapacity(count)
+        var sum: Double = 0
+        var minTemp = Double.greatestFiniteMagnitude
+        var maxTemp = -Double.greatestFiniteMagnitude
+        var validCount = 0
 
         for index in 0..<count {
             guard let rawService = CFArrayGetValueAtIndex(services, index) else { continue }
@@ -66,18 +75,26 @@ final class HIDTemperatureMonitor: @unchecked Sendable {
 
             let celsius = IOHIDEventGetFloatValue(event, HID.temperatureField)
             if celsius > 0, celsius < 130 {
-                temperatures.append(celsius)
+                sum += celsius
+                if celsius < minTemp { minTemp = celsius }
+                if celsius > maxTemp { maxTemp = celsius }
+                validCount += 1
             }
         }
 
-        guard !temperatures.isEmpty else { return nil }
-        let average = temperatures.reduce(0, +) / Double(temperatures.count)
+        guard validCount > 0 else {
+            cachedClient = nil
+            cachedServices = nil
+            return nil
+        }
+
+        let average = sum / Double(validCount)
         return TemperatureReading(
             averageCelsius: average,
-            minimumCelsius: temperatures.min() ?? average,
-            maximumCelsius: temperatures.max() ?? average,
+            minimumCelsius: minTemp,
+            maximumCelsius: maxTemp,
             source: "Apple Silicon HID",
-            sensorCount: temperatures.count
+            sensorCount: validCount
         )
     }
 }

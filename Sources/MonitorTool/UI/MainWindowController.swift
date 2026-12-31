@@ -1,24 +1,35 @@
-import Cocoa
-import SwiftUI
+import AppKit
 
-@MainActor
 final class MainWindowController: NSObject, NSWindowDelegate {
+    private enum FrameKey {
+        static let originX = "MonitorToolMainWindowOriginX"
+        static let originY = "MonitorToolMainWindowOriginY"
+    }
+
     private let sampler: MetricsSampler
     private let settingsStore: SettingsStore
     private let processDetailsController: ProcessDetailsPanelController
+    private let donationController = DonationWindowController()
     private let onOpenSettings: () -> Void
+    private let onQuit: () -> Void
+
     private var window: NSWindow?
+    private weak var canvasView: DashboardCanvasView?
+    private var snapshotObserverID: UUID?
+    private var settingsObserverID: UUID?
 
     init(
         sampler: MetricsSampler,
         settingsStore: SettingsStore,
         processDetailsController: ProcessDetailsPanelController,
-        onOpenSettings: @escaping () -> Void
+        onOpenSettings: @escaping () -> Void,
+        onQuit: @escaping () -> Void
     ) {
         self.sampler = sampler
         self.settingsStore = settingsStore
         self.processDetailsController = processDetailsController
         self.onOpenSettings = onOpenSettings
+        self.onQuit = onQuit
         super.init()
     }
 
@@ -41,6 +52,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         sampler.setDashboardVisible(true)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        canvasView?.update()
     }
 
     func hide() {
@@ -55,8 +67,20 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    func windowDidMove(_ notification: Notification) {
+        saveWindowOrigin()
+    }
+
     func windowWillClose(_ notification: Notification) {
+        saveWindowOrigin()
         sampler.setDashboardVisible(false)
+        teardownObservers()
+        window?.contentView = nil
+        window = nil
+        canvasView = nil
+        DispatchQueue.main.async {
+            Formatters.releaseUnusedMemory()
+        }
     }
 
     func windowDidMiniaturize(_ notification: Notification) {
@@ -65,6 +89,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     func windowDidDeminiaturize(_ notification: Notification) {
         sampler.setDashboardVisible(true)
+        canvasView?.update()
     }
 
     private func makeWindowIfNeeded() -> NSWindow {
@@ -72,20 +97,22 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             return window
         }
 
+        let contentSize = NSSize(width: 340, height: 562)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 360, height: 540),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(origin: .zero, size: contentSize),
+            styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
         window.title = "MonitorTool"
-        window.minSize = NSSize(width: 340, height: 420)
-        window.maxSize = NSSize(width: 520, height: 860)
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
         window.delegate = self
 
-        let rootView = DashboardView(
+        let view = DashboardCanvasView(
+            frame: NSRect(origin: .zero, size: contentSize),
+            sampler: sampler,
+            settings: settingsStore,
             onOpenSettings: { [weak self] in
                 self?.onOpenSettings()
             },
@@ -95,21 +122,61 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                     sortMode: sortMode,
                     near: self.window?.frame
                 )
+            },
+            onShowDonation: { [weak self] in
+                self?.donationController.show(near: self?.window?.frame)
+            },
+            onQuit: { [weak self] in
+                self?.onQuit()
             }
         )
-        .environmentObject(sampler)
-        .environmentObject(settingsStore)
+        window.contentView = view
+        self.canvasView = view
 
-        window.contentViewController = NSHostingController(rootView: rootView)
+        restoreWindowOrigin(window)
+        self.window = window
+        setupObservers()
+        return window
+    }
 
-        let autosaveName = NSWindow.FrameAutosaveName("MonitorToolMainWindow")
-        if !window.setFrameUsingName(autosaveName) {
+    private func setupObservers() {
+        teardownObservers()
+        snapshotObserverID = sampler.addSnapshotObserver { [weak self] in
+            self?.canvasView?.update()
+        }
+        settingsObserverID = settingsStore.addObserver { [weak self] in
+            self?.canvasView?.update()
+        }
+    }
+
+    private func teardownObservers() {
+        if let id = snapshotObserverID {
+            sampler.removeSnapshotObserver(id)
+            snapshotObserverID = nil
+        }
+        if let id = settingsObserverID {
+            settingsStore.removeObserver(id)
+            settingsObserverID = nil
+        }
+    }
+
+    private func saveWindowOrigin() {
+        guard let origin = window?.frame.origin else { return }
+        let defaults = UserDefaults.standard
+        defaults.set(Double(origin.x), forKey: FrameKey.originX)
+        defaults.set(Double(origin.y), forKey: FrameKey.originY)
+    }
+
+    private func restoreWindowOrigin(_ window: NSWindow) {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: FrameKey.originX) != nil,
+           defaults.object(forKey: FrameKey.originY) != nil {
+            let x = CGFloat(defaults.double(forKey: FrameKey.originX))
+            let y = CGFloat(defaults.double(forKey: FrameKey.originY))
+            window.setFrameOrigin(NSPoint(x: x, y: y))
+        } else {
             window.center()
         }
-        window.setFrameAutosaveName(autosaveName)
-
-        self.window = window
-        return window
     }
 
     private func clampWindowToVisibleScreen(_ window: NSWindow) {
@@ -119,14 +186,12 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             ?? NSScreen.screens.first
         guard let visibleFrame = targetScreen?.visibleFrame else { return }
 
-        let width = min(frame.width, visibleFrame.width)
-        let height = min(frame.height, visibleFrame.height)
-        let x = min(max(frame.minX, visibleFrame.minX), visibleFrame.maxX - width)
-        let y = min(max(frame.minY, visibleFrame.minY), visibleFrame.maxY - height)
-        let clamped = NSRect(x: x, y: y, width: width, height: height)
+        let x = min(max(frame.minX, visibleFrame.minX), visibleFrame.maxX - frame.width)
+        let y = min(max(frame.minY, visibleFrame.minY), visibleFrame.maxY - frame.height)
+        let clampedOrigin = NSPoint(x: x, y: y)
 
-        if clamped != frame {
-            window.setFrame(clamped, display: false)
+        if clampedOrigin != frame.origin {
+            window.setFrameOrigin(clampedOrigin)
         }
     }
 }

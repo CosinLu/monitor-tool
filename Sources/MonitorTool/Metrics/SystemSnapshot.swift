@@ -1,7 +1,6 @@
 import Foundation
 
-struct SystemSnapshot: Identifiable {
-    let id = UUID()
+struct SystemSnapshot {
     let cpu: CPUStatus
     let memory: MemoryStatus
     let battery: BatteryStatus?

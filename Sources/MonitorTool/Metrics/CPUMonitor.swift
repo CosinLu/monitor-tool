@@ -2,7 +2,8 @@ import Foundation
 import MachO
 
 final class CPUMonitor: @unchecked Sendable {
-    private var previousCoreTicks: [CoreTicks]?
+    private var previousCoreTicks: [CoreTicks] = []
+    private var currentCoreTicks: [CoreTicks] = []
 
     func sample() -> CPUStatus {
         var processorCount: natural_t = 0
@@ -28,8 +29,10 @@ final class CPUMonitor: @unchecked Sendable {
         }
 
         let coreCount = Int(processorCount)
-        var currentCoreTicks: [CoreTicks] = []
-        currentCoreTicks.reserveCapacity(coreCount)
+        currentCoreTicks.removeAll(keepingCapacity: true)
+        if currentCoreTicks.capacity < coreCount {
+            currentCoreTicks.reserveCapacity(coreCount)
+        }
 
         for i in 0..<coreCount {
             let base = i * Int(CPU_STATE_MAX)
@@ -43,9 +46,9 @@ final class CPUMonitor: @unchecked Sendable {
             )
         }
 
-        defer { previousCoreTicks = currentCoreTicks }
+        defer { swap(&previousCoreTicks, &currentCoreTicks) }
 
-        guard let previous = previousCoreTicks, previous.count == currentCoreTicks.count else {
+        guard !previousCoreTicks.isEmpty, previousCoreTicks.count == currentCoreTicks.count else {
             return CPUStatus(usagePercent: 0, userPercent: 0, systemPercent: 0, idlePercent: 100)
         }
 
@@ -54,7 +57,9 @@ final class CPUMonitor: @unchecked Sendable {
         var idleDelta: UInt64 = 0
         var niceDelta: UInt64 = 0
 
-        for (prev, curr) in zip(previous, currentCoreTicks) {
+        for i in 0..<coreCount {
+            let prev = previousCoreTicks[i]
+            let curr = currentCoreTicks[i]
             userDelta += UInt64(curr.user &- prev.user)
             systemDelta += UInt64(curr.system &- prev.system)
             idleDelta += UInt64(curr.idle &- prev.idle)

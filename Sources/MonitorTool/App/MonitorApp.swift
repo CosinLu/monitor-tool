@@ -1,7 +1,6 @@
 import Cocoa
 
 @main
-@MainActor
 struct MonitorApp {
     static func main() {
         let app = NSApplication.shared

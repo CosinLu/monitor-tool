@@ -35,9 +35,9 @@
 
 ## 技术栈
 
-- 语言：Swift 6.3
-- UI：SwiftUI + AppKit `NSStatusItem` / `NSPanel`
-- 系统数据：Mach API、IOKit、`ProcessInfo`
+- 语言：Swift
+- UI：纯 AppKit + CoreGraphics（零 SwiftUI / Combine 依赖，低内存设计，常驻物理内存 < 20 MB）
+- 系统数据：Mach API、IOKit、`ProcessInfo`、`ServiceManagement`
 - 构建：Swift Package Manager
 - 最低系统：macOS 13
 

@@ -1,7 +1,5 @@
 import Cocoa
-import Combine
 
-@MainActor
 final class StatusBarController: NSObject {
     private var statusItem: NSStatusItem?
     private let settingsStore: SettingsStore
@@ -12,7 +10,14 @@ final class StatusBarController: NSObject {
     private let onHideMainWindow: () -> Void
     private let onOpenSettings: () -> Void
     private let onQuit: () -> Void
-    private var cancellables = Set<AnyCancellable>()
+    private let menuBarIcon: NSImage
+    private let titleAttributes: [NSAttributedString.Key: Any] = [
+        .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    ]
+
+    private var settingsObserverID: UUID?
+    private var snapshotObserverID: UUID?
+    private var lastDisplayedText = ""
 
     init(
         settingsStore: SettingsStore,
@@ -32,6 +37,7 @@ final class StatusBarController: NSObject {
         self.onHideMainWindow = onHideMainWindow
         self.onOpenSettings = onOpenSettings
         self.onQuit = onQuit
+        self.menuBarIcon = VectorIcons.menuBarECGImage()
         super.init()
 
         updateVisibility(settingsStore.showInMenuBar)
@@ -39,39 +45,27 @@ final class StatusBarController: NSObject {
     }
 
     func teardown() {
-        if let item = statusItem {
-            NSStatusBar.system.removeStatusItem(item)
-            statusItem = nil
+        if let id = settingsObserverID {
+            settingsStore.removeObserver(id)
+            settingsObserverID = nil
         }
+        if let id = snapshotObserverID {
+            sampler.removeSnapshotObserver(id)
+            snapshotObserverID = nil
+        }
+        removeStatusItem()
     }
 
     private func setupBindings() {
-        settingsStore.$showInMenuBar
-            .dropFirst()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] visible in
-                self?.updateVisibility(visible)
-            }
-            .store(in: &cancellables)
+        settingsObserverID = settingsStore.addObserver { [weak self] in
+            guard let self else { return }
+            self.updateVisibility(self.settingsStore.showInMenuBar)
+            self.updateDisplay()
+        }
 
-        Publishers.CombineLatest3(
-            settingsStore.$showCPUInMenuBar,
-            settingsStore.$showMemoryInMenuBar,
-            settingsStore.$showTemperatureInMenuBar
-        )
-        .dropFirst()
-        .receive(on: DispatchQueue.main)
-        .sink { [weak self] _, _, _ in
+        snapshotObserverID = sampler.addSnapshotObserver { [weak self] in
             self?.updateDisplay()
         }
-        .store(in: &cancellables)
-
-        sampler.$latestSnapshot
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.updateDisplay()
-            }
-            .store(in: &cancellables)
     }
 
     private func updateVisibility(_ visible: Bool) {
@@ -80,22 +74,25 @@ final class StatusBarController: NSObject {
                 let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
                 configureStatusItem(item)
                 statusItem = item
+                lastDisplayedText = ""
             }
             updateDisplay()
         } else {
-            teardown()
+            removeStatusItem()
+        }
+    }
+
+    private func removeStatusItem() {
+        if let item = statusItem {
+            NSStatusBar.system.removeStatusItem(item)
+            statusItem = nil
+            lastDisplayedText = ""
         }
     }
 
     private func configureStatusItem(_ item: NSStatusItem) {
         guard let button = item.button else { return }
-
-        let image = NSImage(
-            systemSymbolName: "waveform.path.ecg",
-            accessibilityDescription: "System Monitor"
-        )
-        image?.isTemplate = true
-        button.image = image
+        button.image = menuBarIcon
         button.imagePosition = .imageOnly
         button.action = #selector(handleStatusItemClick)
         button.target = self
@@ -132,17 +129,17 @@ final class StatusBarController: NSObject {
             }
         }
 
-        if segments.isEmpty {
+        let nextText = segments.isEmpty ? "" : (" " + segments.joined(separator: "  "))
+        guard nextText != lastDisplayedText else { return }
+        lastDisplayedText = nextText
+
+        if nextText.isEmpty {
             item.length = NSStatusItem.squareLength
             button.attributedTitle = NSAttributedString(string: "")
             button.imagePosition = .imageOnly
         } else {
             item.length = NSStatusItem.variableLength
-            let text = " " + segments.joined(separator: "  ")
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-            ]
-            button.attributedTitle = NSAttributedString(string: text, attributes: attributes)
+            button.attributedTitle = NSAttributedString(string: nextText, attributes: titleAttributes)
             button.imagePosition = .imageLeading
         }
     }

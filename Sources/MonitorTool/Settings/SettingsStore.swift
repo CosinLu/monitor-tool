@@ -1,13 +1,10 @@
-import Combine
 import Foundation
 import ServiceManagement
 
-enum RefreshRate: String, CaseIterable, Identifiable {
+enum RefreshRate: String, CaseIterable {
     case powerSaving
     case standard
     case realtime
-
-    var id: String { rawValue }
 
     var localizedDescription: String {
         switch self {
@@ -34,8 +31,7 @@ enum RefreshRate: String, CaseIterable, Identifiable {
     }
 }
 
-@MainActor
-final class SettingsStore: ObservableObject {
+final class SettingsStore {
     private enum Keys {
         static let refreshRate = "refreshRate"
         static let showInDock = "showInDock"
@@ -45,53 +41,67 @@ final class SettingsStore: ObservableObject {
         static let showTemperatureInMenuBar = "showTemperatureInMenuBar"
     }
 
-    @Published var refreshRate: RefreshRate {
+    private var observers: [UUID: () -> Void] = [:]
+
+    var refreshRate: RefreshRate {
         didSet {
+            guard oldValue != refreshRate else { return }
             UserDefaults.standard.set(refreshRate.rawValue, forKey: Keys.refreshRate)
+            notifyObservers()
         }
     }
 
-    @Published var showInDock: Bool {
+    var showInDock: Bool {
         didSet {
             if !showInDock && !showInMenuBar {
                 showInDock = true
                 return
             }
+            guard oldValue != showInDock else { return }
             UserDefaults.standard.set(showInDock, forKey: Keys.showInDock)
+            notifyObservers()
         }
     }
 
-    @Published var showInMenuBar: Bool {
+    var showInMenuBar: Bool {
         didSet {
             if !showInMenuBar && !showInDock {
                 showInMenuBar = true
                 return
             }
+            guard oldValue != showInMenuBar else { return }
             UserDefaults.standard.set(showInMenuBar, forKey: Keys.showInMenuBar)
+            notifyObservers()
         }
     }
 
-    @Published var showCPUInMenuBar: Bool {
+    var showCPUInMenuBar: Bool {
         didSet {
+            guard oldValue != showCPUInMenuBar else { return }
             UserDefaults.standard.set(showCPUInMenuBar, forKey: Keys.showCPUInMenuBar)
+            notifyObservers()
         }
     }
 
-    @Published var showMemoryInMenuBar: Bool {
+    var showMemoryInMenuBar: Bool {
         didSet {
+            guard oldValue != showMemoryInMenuBar else { return }
             UserDefaults.standard.set(showMemoryInMenuBar, forKey: Keys.showMemoryInMenuBar)
+            notifyObservers()
         }
     }
 
-    @Published var showTemperatureInMenuBar: Bool {
+    var showTemperatureInMenuBar: Bool {
         didSet {
+            guard oldValue != showTemperatureInMenuBar else { return }
             UserDefaults.standard.set(showTemperatureInMenuBar, forKey: Keys.showTemperatureInMenuBar)
+            notifyObservers()
         }
     }
 
-    @Published private(set) var launchAtLogin: Bool = false
-    @Published private(set) var launchAtLoginStatus: SMAppService.Status = .notRegistered
-    @Published private(set) var launchAtLoginError: String?
+    private(set) var launchAtLogin: Bool = false
+    private(set) var launchAtLoginStatus: SMAppService.Status = .notRegistered
+    private(set) var launchAtLoginError: String?
 
     var canDisableDock: Bool { showInMenuBar }
     var canDisableMenuBar: Bool { showInDock }
@@ -139,13 +149,29 @@ final class SettingsStore: ObservableObject {
         self.showMemoryInMenuBar = defaults.bool(forKey: Keys.showMemoryInMenuBar)
         self.showTemperatureInMenuBar = defaults.bool(forKey: Keys.showTemperatureInMenuBar)
 
-        refreshLaunchAtLoginStatus()
+        refreshLaunchAtLoginStatus(notify: false)
     }
 
-    func refreshLaunchAtLoginStatus() {
+    @discardableResult
+    func addObserver(_ handler: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        observers[id] = handler
+        return id
+    }
+
+    func removeObserver(_ id: UUID) {
+        observers.removeValue(forKey: id)
+    }
+
+    func refreshLaunchAtLoginStatus(notify: Bool = true) {
         let status = SMAppService.mainApp.status
+        let enabled = (status == .enabled || status == .requiresApproval)
+        let changed = (launchAtLoginStatus != status || launchAtLogin != enabled)
         launchAtLoginStatus = status
-        launchAtLogin = (status == .enabled || status == .requiresApproval)
+        launchAtLogin = enabled
+        if notify && changed {
+            notifyObservers()
+        }
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
@@ -159,10 +185,17 @@ final class SettingsStore: ObservableObject {
         } catch {
             launchAtLoginError = "更新开机自启失败：\(error.localizedDescription)"
         }
-        refreshLaunchAtLoginStatus()
+        refreshLaunchAtLoginStatus(notify: false)
+        notifyObservers()
     }
 
     func openLoginItemsSettings() {
         SMAppService.openSystemSettingsLoginItems()
+    }
+
+    private func notifyObservers() {
+        for handler in observers.values {
+            handler()
+        }
     }
 }

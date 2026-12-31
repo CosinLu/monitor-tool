@@ -4,11 +4,17 @@ final class ThermalMonitor: @unchecked Sendable {
     private let temperatureMonitor = HIDTemperatureMonitor()
     private let powermetricsMonitor = PowermetricsTemperatureMonitor()
 
-    func sample() -> ThermalStatus {
+    func sampleFast() -> (status: ThermalStatus, needsPowermetricsFallback: Bool) {
         let state = thermalState(from: ProcessInfo.processInfo.thermalState)
-        let reading = temperatureMonitor.readTemperature()
-            ?? powermetricsMonitor.readTemperatureIfDue()
+        if let reading = temperatureMonitor.readTemperature() {
+            return (status(from: state, reading: reading), false)
+        }
+        return (status(from: state, reading: nil), true)
+    }
 
+    func samplePowermetricsFallback() -> ThermalStatus {
+        let state = thermalState(from: ProcessInfo.processInfo.thermalState)
+        let reading = powermetricsMonitor.readTemperatureIfDue()
         return status(from: state, reading: reading)
     }
 
